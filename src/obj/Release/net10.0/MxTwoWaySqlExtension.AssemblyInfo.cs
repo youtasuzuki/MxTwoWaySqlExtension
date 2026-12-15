@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("MxTwoWaySqlExtension")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Release")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+b21b2925932efd1bf63026991a31b02d4a3e2111")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+ac42dd58c0cd8c1284f4826597ab3a827ef2c2a9")]
 [assembly: System.Reflection.AssemblyProductAttribute("MxTwoWaySqlExtension")]
 [assembly: System.Reflection.AssemblyTitleAttribute("MxTwoWaySqlExtension")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

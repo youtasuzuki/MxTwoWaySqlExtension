@@ -414,7 +414,7 @@ public class OpenSqlFileMenuExtension : MenuExtension, IDisposable
 
         microflow = activeDoc;
 
-        // 3. 選択要素の判定
+        // 3. 選択要素の判定（明示的に選択されている場合は Disabled でも対象とする）
         var selectedObjects = GetSelectedObjectsFromActiveTab(activeTab);
         if (selectedObjects.Count > 0)
         {
@@ -430,14 +430,14 @@ public class OpenSqlFileMenuExtension : MenuExtension, IDisposable
             }
         }
 
-        // 4. 選択要素に対象アクションがない場合、Microflow 全体を走査
+        // 4. 選択要素に対象アクションがない場合、Microflow 全体を走査（Disabled なアクションは除外）
         var allMatches = FindAllMatchingActionsInMicroflow(activeDoc, onlyTwoWaySql);
 
         if (allMatches.Count == 0)
         {
             var msg = onlyTwoWaySql
-                ? "No TwoWaySQL action found in the current Microflow."
-                : "No TwoWaySQL, SaferOQL, or jXLS action found in the current Microflow.";
+                ? "No enabled TwoWaySQL action found in the current Microflow."
+                : "No enabled TwoWaySQL, SaferOQL, or jXLS action found in the current Microflow.";
             ShowDialog(msg, MB_ICONINFORMATION);
             return false;
         }
@@ -451,6 +451,17 @@ public class OpenSqlFileMenuExtension : MenuExtension, IDisposable
         actionObj = allMatches[0].ActionObj;
         targetInfo = allMatches[0].Info;
         return true;
+    }
+
+    private static bool IsActivityDisabled(object? activityObj)
+    {
+        if (activityObj == null) return false;
+        var disabledProp = activityObj.GetType().GetProperty("Disabled", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+        if (disabledProp?.GetValue(activityObj) is bool isDisabled)
+        {
+            return isDisabled;
+        }
+        return false;
     }
 
     private static int ShowDialog(string message, uint flags)
@@ -505,6 +516,9 @@ public class OpenSqlFileMenuExtension : MenuExtension, IDisposable
         foreach (var mfObj in objects)
         {
             if (mfObj == null) continue;
+            // Disabled なアクションは自動走査の対象外にする
+            if (IsActivityDisabled(mfObj)) continue;
+
             var info = ExtractFileInfoFromObject(mfObj, onlyTwoWaySql);
             if (info != null)
             {
@@ -663,13 +677,17 @@ public class OpenSqlFileMenuExtension : MenuExtension, IDisposable
 
             if (typeName == "ActionActivity")
             {
-                var javaActionId = GetJavaActionName(current);
-                if (!string.IsNullOrEmpty(javaActionId))
+                // Disabled なアクションはパラメータ設定も実行もスキップされるため無視
+                if (!IsActivityDisabled(current))
                 {
-                    // 前の TwoWaySQL 実行アクションに当たったらこの経路は終了
-                    if (IsTwoWaySqlExecutionAction(javaActionId)) continue;
+                    var javaActionId = GetJavaActionName(current);
+                    if (!string.IsNullOrEmpty(javaActionId))
+                    {
+                        // 前の TwoWaySQL 実行アクション（有効なもの）に当たったらこの経路は終了
+                        if (IsTwoWaySqlExecutionAction(javaActionId)) continue;
 
-                    InspectActionForParameters(microflow, targetActionActivity, current, result, isTargetAction: false);
+                        InspectActionForParameters(microflow, targetActionActivity, current, result, isTargetAction: false);
+                    }
                 }
             }
 
@@ -876,11 +894,48 @@ public class OpenSqlFileMenuExtension : MenuExtension, IDisposable
         {
             var entityName = entity.GetType().GetProperty("Name")?.GetValue(entity)?.ToString() ?? varName;
             result.ResolvedEntities.Add($"{expr} ({entityName})");
-            var getAttrsMethod = entity.GetType()
+
+            CollectEntityAttributesIncludingAncestors(entity, result.AvailableNames);
+        }
+        else
+        {
+            result.DynamicOrUnresolvedNotes.Add($"Entity variable unresolved: {expr}");
+        }
+    }
+
+    private static void CollectEntityAttributesIncludingAncestors(object entity, HashSet<string> availableNames)
+    {
+        var visitedEntities = new HashSet<object>();
+        object? current = entity;
+
+        while (current != null && visitedEntities.Add(current))
+        {
+            var currType = current.GetType();
+
+            // 1. GetAttributes(includeSystem: false, includeGeneralization: true) があれば優先利用
+            var getAttrs2Bool = currType
                 .GetMethods(BindingFlags.Public | BindingFlags.Instance)
-                .FirstOrDefault(m => m.Name == "GetAttributes" && m.GetParameters().Length == 0);
-            var attrs = entity.GetType().GetProperty("Attributes")?.GetValue(entity) as IEnumerable
-                     ?? getAttrsMethod?.Invoke(entity, null) as IEnumerable;
+                .FirstOrDefault(m =>
+                {
+                    if (m.Name != "GetAttributes") return false;
+                    var p = m.GetParameters();
+                    return p.Length == 2 && p[0].ParameterType == typeof(bool) && p[1].ParameterType == typeof(bool);
+                });
+
+            IEnumerable? attrs = null;
+            if (getAttrs2Bool != null)
+            {
+                attrs = getAttrs2Bool.Invoke(current, new object[] { false, true }) as IEnumerable;
+            }
+            else
+            {
+                var getAttrs0 = currType
+                    .GetMethods(BindingFlags.Public | BindingFlags.Instance)
+                    .FirstOrDefault(m => m.Name == "GetAttributes" && m.GetParameters().Length == 0);
+                attrs = currType.GetProperty("Attributes")?.GetValue(current) as IEnumerable
+                     ?? getAttrs0?.Invoke(current, null) as IEnumerable;
+            }
+
             if (attrs != null)
             {
                 foreach (var attr in attrs)
@@ -888,14 +943,14 @@ public class OpenSqlFileMenuExtension : MenuExtension, IDisposable
                     var attrName = attr?.GetType().GetProperty("Name")?.GetValue(attr)?.ToString();
                     if (!string.IsNullOrEmpty(attrName))
                     {
-                        result.AvailableNames.Add(attrName);
+                        availableNames.Add(attrName);
                     }
                 }
             }
-        }
-        else
-        {
-            result.DynamicOrUnresolvedNotes.Add($"Entity variable unresolved: {expr}");
+
+            // 2. Generalization（親エンティティ）を遡る
+            var genProp = currType.GetProperty("Generalization", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+            current = genProp?.GetValue(current);
         }
     }
 
